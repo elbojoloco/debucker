@@ -22,7 +22,10 @@ export async function fetchScope(path: string): Promise<PathScope> {
 }
 
 export async function runActionStream(
-  endpoint: "/api/actions/delete" | "/api/actions/rename",
+  endpoint:
+    | "/api/actions/delete"
+    | "/api/actions/rename"
+    | "/api/actions/empty-bucket",
   body: Record<string, string>,
   onEvent: (event: ProgressEvent) => void,
 ): Promise<void> {

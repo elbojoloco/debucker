@@ -5,21 +5,24 @@ import {
   FolderTree,
   Settings as SettingsIcon,
   RefreshCw,
+  Skull,
 } from "lucide-react";
 import { Dashboard } from "./pages/Dashboard";
 import { Explorer } from "./pages/Explorer";
 import { Settings } from "./pages/Settings";
+import { DangerZone } from "./pages/DangerZone";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { useTheme } from "./hooks/useTheme";
 import { useBuckets } from "./hooks/useBuckets";
 import { cn } from "./lib/utils";
 
-type Page = "dashboard" | "explorer" | "settings";
+type Page = "dashboard" | "explorer" | "settings" | "danger";
 
 const NAV: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "explorer", label: "Explorer", icon: FolderTree },
   { id: "settings", label: "Settings", icon: SettingsIcon },
+  { id: "danger", label: "Danger zone", icon: Skull },
 ];
 
 export default function App() {
@@ -117,6 +120,12 @@ export default function App() {
           />
         )}
         {page === "settings" && <Settings />}
+        {page === "danger" && (
+          <DangerZone
+            key={buckets.activeId ?? "none"}
+            onOpenSettings={() => setPage("settings")}
+          />
+        )}
       </main>
     </div>
   );

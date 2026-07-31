@@ -2,9 +2,10 @@ import {
   CopyObjectCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
+  ListObjectsV2Command,
 } from "@aws-sdk/client-s3";
 import { getKeysUnderPath, removeKeysFromDb, renameKeysInDb } from "../db/queries";
-import { getDb } from "../db/client";
+import { getDb, setMeta } from "../db/client";
 import { getR2 } from "./client";
 
 export type ProgressEvent =
@@ -148,4 +149,77 @@ export async function renamePath(
 /** CopySource encoding: bucket/key with URL-encoded key */
 function copySource(bucket: string, key: string): string {
   return `${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+function clearLocalIndex(db: ReturnType<typeof getDb>): void {
+  db.exec("DELETE FROM objects");
+  db.exec("DELETE FROM objects_fts");
+  setMeta("object_count", "0");
+}
+
+/** Wipe every object in the bucket (list from S3, not the local index). */
+export async function emptyBucket(
+  onProgress: (e: ProgressEvent) => void,
+): Promise<{ deleted: number; failed: number }> {
+  const { client, bucket } = await getR2();
+  const db = getDb();
+
+  // First pass: count keys so progress has a real total
+  const keys: string[] = [];
+  let token: string | undefined;
+  do {
+    const res = await client.send(
+      new ListObjectsV2Command({
+        Bucket: bucket,
+        ContinuationToken: token,
+        MaxKeys: 1000,
+      }),
+    );
+    for (const obj of res.Contents ?? []) {
+      if (obj.Key) keys.push(obj.Key);
+    }
+    token = res.IsTruncated ? res.NextContinuationToken : undefined;
+  } while (token);
+
+  if (keys.length === 0) {
+    clearLocalIndex(db);
+    onProgress({ type: "start", total: 0, path: bucket, action: "empty" });
+    onProgress({ type: "done", current: 0, total: 0, failed: 0 });
+    return { deleted: 0, failed: 0 };
+  }
+
+  let failed = 0;
+  let current = 0;
+  onProgress({ type: "start", total: keys.length, path: bucket, action: "empty" });
+
+  for (let i = 0; i < keys.length; i += BATCH) {
+    const batch = keys.slice(i, i + BATCH);
+    try {
+      const result = await client.send(
+        new DeleteObjectsCommand({
+          Bucket: bucket,
+          Delete: {
+            Objects: batch.map((Key) => ({ Key })),
+            Quiet: true,
+          },
+        }),
+      );
+      const errors = result.Errors?.length ?? 0;
+      failed += errors;
+      current += batch.length - errors;
+      onProgress({
+        type: "progress",
+        current,
+        total: keys.length,
+        key: batch[batch.length - 1]!,
+      });
+    } catch (err) {
+      failed += batch.length;
+      throw err;
+    }
+  }
+
+  clearLocalIndex(db);
+  onProgress({ type: "done", current, total: keys.length, failed });
+  return { deleted: current, failed };
 }

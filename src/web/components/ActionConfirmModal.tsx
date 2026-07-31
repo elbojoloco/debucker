@@ -16,6 +16,8 @@ interface ActionConfirmModalProps {
   open: boolean;
   action: ActionKind;
   scope: PathScope | null;
+  /** When deleting multiple selection roots, list them instead of one path. */
+  bulkPaths?: string[];
   scopeError?: string | null;
   loading?: boolean;
   newPath: string;
@@ -28,6 +30,7 @@ export function ActionConfirmModal({
   open,
   action,
   scope,
+  bulkPaths,
   scopeError,
   loading,
   newPath,
@@ -37,6 +40,7 @@ export function ActionConfirmModal({
 }: ActionConfirmModalProps) {
   const isDestructive = action === "delete";
   const count = scope?.objectCount ?? 0;
+  const isBulk = (bulkPaths?.length ?? 0) > 1;
 
   return (
     <AnimatePresence>
@@ -87,7 +91,12 @@ export function ActionConfirmModal({
                             {count.toLocaleString()} object
                             {count !== 1 ? "s" : ""}
                           </strong>
-                          {scope.isFolder ? " under folder" : ""}:
+                          {isBulk
+                            ? ` across ${bulkPaths!.length} paths`
+                            : scope.isFolder
+                              ? " under folder"
+                              : ""}
+                          :
                         </>
                       )}
                       {action === "rename" && (
@@ -104,20 +113,42 @@ export function ActionConfirmModal({
                         <>Open this file in your browser:</>
                       )}
                     </p>
-                    <p className="mt-2 truncate rounded-lg bg-bg px-3 py-2 font-mono text-xs text-accent">
-                      {scope.path}
-                    </p>
-                    {scope.isFolder && action !== "view" && action !== "download" && (
-                      <ul className="mt-2 max-h-24 overflow-auto text-xs text-muted">
-                        {scope.sampleKeys.map((k) => (
-                          <li key={k} className="truncate font-mono">
-                            {k}
+                    {isBulk ? (
+                      <ul className="mt-2 max-h-32 overflow-auto rounded-lg bg-bg px-3 py-2 text-xs text-accent">
+                        {bulkPaths!.map((p) => (
+                          <li key={p} className="truncate font-mono">
+                            {p}
                           </li>
                         ))}
-                        {count > scope.sampleKeys.length && (
-                          <li>…and {count - scope.sampleKeys.length} more</li>
+                        {count > 0 && (
+                          <li className="mt-1 text-muted">
+                            {count.toLocaleString()} object
+                            {count !== 1 ? "s" : ""} total
+                          </li>
                         )}
                       </ul>
+                    ) : (
+                      <>
+                        <p className="mt-2 truncate rounded-lg bg-bg px-3 py-2 font-mono text-xs text-accent">
+                          {scope.path}
+                        </p>
+                        {scope.isFolder &&
+                          action !== "view" &&
+                          action !== "download" && (
+                            <ul className="mt-2 max-h-24 overflow-auto text-xs text-muted">
+                              {scope.sampleKeys.map((k) => (
+                                <li key={k} className="truncate font-mono">
+                                  {k}
+                                </li>
+                              ))}
+                              {count > scope.sampleKeys.length && (
+                                <li>
+                                  …and {count - scope.sampleKeys.length} more
+                                </li>
+                              )}
+                            </ul>
+                          )}
+                      </>
                     )}
                     {action === "rename" && (
                       <div className="mt-4">

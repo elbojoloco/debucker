@@ -7,6 +7,7 @@ import {
   type PathScope,
   type ProgressEvent,
 } from "../lib/actions";
+import { pruneRedundantPaths } from "../lib/selection";
 
 export function useObjectActions() {
   const queryClient = useQueryClient();
@@ -14,10 +15,12 @@ export function useObjectActions() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<ActionKind>("delete");
   const [confirmPath, setConfirmPath] = useState("");
+  const [confirmPaths, setConfirmPaths] = useState<string[]>([]);
   const [scope, setScope] = useState<PathScope | null>(null);
   const [scopeError, setScopeError] = useState<string | null>(null);
   const [scopeLoading, setScopeLoading] = useState(false);
   const [newPath, setNewPath] = useState("");
+  const [onSuccess, setOnSuccess] = useState<(() => void) | null>(null);
 
   const [progressOpen, setProgressOpen] = useState(false);
   const [progressEvent, setProgressEvent] = useState<ProgressEvent | null>(null);
@@ -64,7 +67,9 @@ export function useObjectActions() {
 
       setConfirmAction(action);
       setConfirmPath(path);
+      setConfirmPaths([path]);
       setNewPath(path);
+      setOnSuccess(null);
       setConfirmOpen(true);
       setScopeLoading(true);
       setScope(null);
@@ -84,6 +89,49 @@ export function useObjectActions() {
     [openFileView, openFileDownload],
   );
 
+  const handleBulkDelete = useCallback(
+    async (paths: Iterable<string>, afterSuccess?: () => void) => {
+      const pruned = pruneRedundantPaths(paths);
+      if (pruned.length === 0) return;
+
+      setConfirmAction("delete");
+      setConfirmPath(pruned[0]!);
+      setConfirmPaths(pruned);
+      setNewPath("");
+      // ponytail: wrap so React doesn't treat the fn as a state updater
+      setOnSuccess(() => afterSuccess ?? null);
+      setConfirmOpen(true);
+      setScopeLoading(true);
+      setScope(null);
+      setScopeError(null);
+
+      try {
+        const scopes = await Promise.all(pruned.map((p) => fetchScope(p)));
+        const objectCount = scopes.reduce((n, s) => n + s.objectCount, 0);
+        if (objectCount === 0) {
+          setScopeError("No objects found for the selection");
+          return;
+        }
+        setScope({
+          path:
+            pruned.length === 1
+              ? pruned[0]!
+              : `${pruned.length} selected paths`,
+          isFolder: pruned.length > 1 || scopes.some((s) => s.isFolder),
+          objectCount,
+          sampleKeys: pruned.slice(0, 12),
+        });
+      } catch (err) {
+        setScopeError(
+          err instanceof Error ? err.message : "Failed to load scope",
+        );
+      } finally {
+        setScopeLoading(false);
+      }
+    },
+    [],
+  );
+
   const runConfirmed = useCallback(async () => {
     if (!scope) return;
 
@@ -100,11 +148,44 @@ export function useObjectActions() {
 
     try {
       if (confirmAction === "delete") {
-        await runActionStream(
-          "/api/actions/delete",
-          { path: confirmPath },
-          onEvent,
-        );
+        const paths =
+          confirmPaths.length > 0 ? confirmPaths : [confirmPath];
+        const total = scope.objectCount;
+        let base = 0;
+        let failed = 0;
+
+        onEvent({
+          type: "start",
+          total,
+          path: paths[0]!,
+          action: "delete",
+        });
+
+        for (const path of paths) {
+          await runActionStream(
+            "/api/actions/delete",
+            { path },
+            (e) => {
+              if (e.type === "progress") {
+                onEvent({
+                  type: "progress",
+                  current: base + e.current,
+                  total,
+                  key: e.key,
+                });
+              } else if (e.type === "done") {
+                base += e.current;
+                failed += e.failed;
+              } else if (e.type === "error") {
+                onEvent(e);
+              }
+              // ignore per-path start
+            },
+          );
+        }
+
+        onEvent({ type: "done", current: base, total, failed });
+        onSuccess?.();
       } else if (confirmAction === "rename") {
         const target = newPath.trim();
         if (!target) throw new Error("New path is required");
@@ -118,7 +199,15 @@ export function useObjectActions() {
     } catch (err) {
       setProgressError(err instanceof Error ? err.message : "Action failed");
     }
-  }, [confirmAction, confirmPath, newPath, scope, invalidate]);
+  }, [
+    confirmAction,
+    confirmPath,
+    confirmPaths,
+    newPath,
+    scope,
+    onSuccess,
+    invalidate,
+  ]);
 
   const closeProgress = useCallback(() => {
     setProgressOpen(false);
@@ -130,12 +219,16 @@ export function useObjectActions() {
     setConfirmOpen(false);
     setScope(null);
     setScopeError(null);
+    setConfirmPaths([]);
+    setOnSuccess(null);
   }, []);
 
   return {
     handleAction,
+    handleBulkDelete,
     confirmOpen,
     confirmAction,
+    confirmPaths,
     scope,
     scopeError,
     scopeLoading,

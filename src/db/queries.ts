@@ -181,6 +181,8 @@ export interface TreeNode {
   path: string;
   isFolder: boolean;
   childCount: number;
+  size: number;
+  lastModified: string | null;
 }
 
 function getDirectChildNodes(
@@ -203,7 +205,9 @@ function getDirectChildNodes(
           ELSE substr(key, ?)
         END AS segment,
         COUNT(*) AS child_count,
-        MAX(CASE WHEN instr(substr(key, ?), '/') > 0 THEN 1 ELSE 0 END) AS has_subfolder
+        MAX(CASE WHEN instr(substr(key, ?), '/') > 0 THEN 1 ELSE 0 END) AS has_subfolder,
+        COALESCE(SUM(size), 0) AS total_size,
+        MAX(last_modified) AS last_modified
        FROM objects
        WHERE key LIKE ?
        GROUP BY segment
@@ -214,6 +218,8 @@ function getDirectChildNodes(
     segment: string;
     child_count: number;
     has_subfolder: number;
+    total_size: number;
+    last_modified: string | null;
   }>;
 
   return rows.map((r) => {
@@ -223,6 +229,8 @@ function getDirectChildNodes(
       path,
       isFolder: r.has_subfolder === 1 || r.child_count > 1,
       childCount: r.child_count,
+      size: r.total_size,
+      lastModified: r.last_modified,
     };
   });
 }
@@ -240,7 +248,9 @@ export function getTreeChildren(db: Database, parentPath: string): TreeNode[] {
           ELSE key
         END AS segment,
         COUNT(*) AS child_count,
-        MAX(CASE WHEN instr(key, '/') > 0 THEN 1 ELSE 0 END) AS has_subfolder
+        MAX(CASE WHEN instr(key, '/') > 0 THEN 1 ELSE 0 END) AS has_subfolder,
+        COALESCE(SUM(size), 0) AS total_size,
+        MAX(last_modified) AS last_modified
        FROM objects
        GROUP BY segment
        ORDER BY child_count DESC, segment ASC
@@ -250,6 +260,8 @@ export function getTreeChildren(db: Database, parentPath: string): TreeNode[] {
     segment: string;
     child_count: number;
     has_subfolder: number;
+    total_size: number;
+    last_modified: string | null;
   }>;
 
   return rows.map((r) => ({
@@ -257,6 +269,8 @@ export function getTreeChildren(db: Database, parentPath: string): TreeNode[] {
     path: r.segment,
     isFolder: r.has_subfolder === 1 || r.child_count > 1,
     childCount: r.child_count,
+    size: r.total_size,
+    lastModified: r.last_modified,
   }));
 }
 

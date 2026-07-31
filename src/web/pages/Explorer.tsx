@@ -1,28 +1,57 @@
-import { useState, useRef, useMemo, useCallback } from "react";
+import { useState, useRef, useMemo, useCallback, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Search, FolderOpen, Folder, File, ExternalLink } from "lucide-react";
+import { Search, FolderOpen, Folder, File, ExternalLink, Trash2 } from "lucide-react";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
 import { api } from "../lib/api";
 import { buildObjectUrl } from "../lib/objectUrl";
+import {
+  type SortMode,
+  type CheckState,
+  SORT_OPTIONS,
+  sortNodes,
+  selectRange,
+  hasSelectedAncestor,
+} from "../lib/selection";
 import { PathTree } from "../components/PathTree";
 import { ResizableSplit } from "../components/ResizableSplit";
 import { EmptyState } from "../components/EmptyState";
 import { CopyButton } from "../components/CopyButton";
 import { IconButton } from "../components/IconButton";
+import { TriCheckbox } from "../components/TriCheckbox";
 import { ObjectActionsMenu } from "../components/ObjectActionsMenu";
 import { ActionConfirmModal } from "../components/ActionConfirmModal";
 import { ActionProgressModal } from "../components/ActionProgressModal";
 import { useObjectActions } from "../hooks/useObjectActions";
 import { useBuckets } from "../hooks/useBuckets";
+import { cn } from "../lib/utils";
 
 const PAGE_SIZE = 200;
 
 type ListRow = {
   key: string;
+  name: string;
   isFolder: boolean;
-  childCount?: number;
+  childCount: number;
+  size: number;
+  lastModified: string | null;
 };
+
+function listCheckState(row: ListRow, selected: Set<string>): CheckState {
+  if (!row.isFolder) {
+    return selected.has(row.key) || hasSelectedAncestor(row.key, selected)
+      ? "checked"
+      : "unchecked";
+  }
+  if (selected.has(row.key) || hasSelectedAncestor(row.key, selected)) {
+    return "checked";
+  }
+  const prefix = `${row.key}/`;
+  for (const k of selected) {
+    if (k.startsWith(prefix)) return "indeterminate";
+  }
+  return "unchecked";
+}
 
 export function Explorer({
   onOpenSettings,
@@ -34,10 +63,18 @@ export function Explorer({
   const [selectedPath, setSelectedPath] = useState("");
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [sortMode, setSortMode] = useState<SortMode>("files");
   const debouncedSearch = useDebouncedValue(search, 350);
   const listRef = useRef<HTMLDivElement>(null);
+  const listAnchorRef = useRef<number | null>(null);
   const actions = useObjectActions();
   const { activeId } = useBuckets();
+
+  useEffect(() => {
+    setSelected(new Set());
+    listAnchorRef.current = null;
+  }, [activeId]);
 
   const { data: stats } = useQuery({
     queryKey: ["stats", activeId],
@@ -54,6 +91,8 @@ export function Explorer({
     if (selectedPath) return "browse" as const;
     return "idle" as const;
   }, [debouncedSearch, selectedPath]);
+
+  const treeFilter = search.trim();
 
   const {
     data: searchObjects,
@@ -77,7 +116,7 @@ export function Explorer({
     isLoading: browseLoading,
     isFetching: browseFetching,
   } = useQuery({
-    queryKey: ["tree", activeId, selectedPath, "v4"],
+    queryKey: ["tree", activeId, selectedPath, "v5"],
     queryFn: () => api.tree(selectedPath),
     enabled: !!activeId && !!stats?.synced && listMode === "browse",
     staleTime: 0,
@@ -96,21 +135,95 @@ export function Explorer({
   }, []);
 
   const rows: ListRow[] = useMemo(() => {
+    let list: ListRow[] = [];
     if (listMode === "browse") {
-      return (browseChildren ?? []).map((n) => ({
+      list = (browseChildren ?? []).map((n) => ({
         key: n.path,
+        name: n.name,
         isFolder: n.isFolder,
         childCount: n.childCount,
+        size: n.size ?? 0,
+        lastModified: n.lastModified ?? null,
       }));
+    } else if (listMode === "search") {
+      list = (searchObjects?.rows ?? []).map((r) => {
+        const key = String(r.key);
+        return {
+          key,
+          name: key.includes("/") ? key.slice(key.lastIndexOf("/") + 1) : key,
+          isFolder: false,
+          childCount: 0,
+          size: Number(r.size ?? 0),
+          lastModified: r.last_modified != null ? String(r.last_modified) : null,
+        };
+      });
     }
-    if (listMode === "search") {
-      return (searchObjects?.rows ?? []).map((r) => ({
-        key: String(r.key),
-        isFolder: false,
-      }));
-    }
-    return [];
-  }, [listMode, browseChildren, searchObjects]);
+    return sortNodes(
+      list.map((r) => ({
+        name: r.name,
+        path: r.key,
+        isFolder: r.isFolder,
+        childCount: r.childCount,
+        size: r.size,
+        lastModified: r.lastModified,
+      })),
+      sortMode,
+    ).map((n) => ({
+      key: n.path,
+      name: n.name,
+      isFolder: n.isFolder,
+      childCount: n.childCount,
+      size: n.size,
+      lastModified: n.lastModified,
+    }));
+  }, [listMode, browseChildren, searchObjects, sortMode]);
+
+  const rowKeys = useMemo(() => rows.map((r) => r.key), [rows]);
+
+  const handleListCheck = useCallback(
+    (key: string, shiftKey: boolean) => {
+      const index = rowKeys.indexOf(key);
+      if (shiftKey && listAnchorRef.current != null && index >= 0) {
+        setSelected((prev) =>
+          selectRange(prev, rowKeys, listAnchorRef.current!, index),
+        );
+        return;
+      }
+      listAnchorRef.current = index >= 0 ? index : null;
+      setSelected((prev) => {
+        const next = new Set(prev);
+        const row = rows.find((r) => r.key === key);
+        if (!row) return prev;
+        const state = listCheckState(row, prev);
+        if (state === "checked") {
+          next.delete(key);
+          if (row.isFolder) {
+            const prefix = `${key}/`;
+            for (const k of [...next]) {
+              if (k.startsWith(prefix)) next.delete(k);
+            }
+          }
+        } else {
+          next.add(key);
+        }
+        return next;
+      });
+    },
+    [rowKeys, rows],
+  );
+
+  const selectAllVisible = useCallback(() => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const k of rowKeys) next.add(k);
+      return next;
+    });
+  }, [rowKeys]);
+
+  const deselectAll = useCallback(() => {
+    setSelected(new Set());
+    listAnchorRef.current = null;
+  }, []);
 
   const hasMore =
     listMode === "search" ? (searchObjects?.hasMore ?? false) : false;
@@ -154,7 +267,7 @@ export function Explorer({
   }
 
   return (
-    <div className="flex h-full flex-col gap-4">
+    <div className="relative flex h-full flex-col gap-4">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Explorer</h1>
         <p className="mt-1 text-sm text-muted">
@@ -162,15 +275,51 @@ export function Explorer({
         </p>
       </div>
 
-      <div className="relative max-w-lg">
-        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-        <input
-          type="text"
-          placeholder="Search paths… e.g. shipments/ or 12345/"
-          value={search}
-          onChange={(e) => handleSearchChange(e.target.value)}
-          className="w-full rounded-lg border border-border bg-surface py-2 pl-9 pr-3 text-sm outline-none focus:border-accent"
-        />
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[200px] max-w-lg flex-1">
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+          <input
+            type="text"
+            placeholder="Search paths… e.g. shipments/ or 12345/"
+            value={search}
+            onChange={(e) => handleSearchChange(e.target.value)}
+            className="w-full rounded-lg border border-border bg-surface py-2 pl-9 pr-3 text-sm outline-none focus:border-accent"
+          />
+        </div>
+
+        <label className="flex items-center gap-1.5 text-xs text-muted">
+          <span className="sr-only">Sort</span>
+          <select
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as SortMode)}
+            className="rounded-lg border border-border bg-surface px-2.5 py-2 text-xs text-text outline-none focus:border-accent"
+          >
+            {SORT_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                Sort: {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={selectAllVisible}
+            disabled={rowKeys.length === 0}
+            className="rounded-lg border border-border bg-surface px-2.5 py-2 text-xs text-text hover:bg-surface-hover disabled:opacity-40"
+          >
+            Select all
+          </button>
+          <button
+            type="button"
+            onClick={deselectAll}
+            disabled={selected.size === 0}
+            className="rounded-lg border border-border bg-surface px-2.5 py-2 text-xs text-text hover:bg-surface-hover disabled:opacity-40"
+          >
+            Deselect all
+          </button>
+        </div>
       </div>
 
       {breadcrumbs.length > 0 && listMode === "browse" && (
@@ -216,12 +365,21 @@ export function Explorer({
           <>
             <div className="shrink-0 border-b border-border px-3 py-2 text-xs font-medium uppercase tracking-wider text-muted">
               Folders
+              {treeFilter ? (
+                <span className="ml-1.5 font-normal normal-case tracking-normal">
+                  · filtered
+                </span>
+              ) : null}
             </div>
             <div className="min-h-0 flex-1">
               <PathTree
                 onSelectPath={handleSelectPath}
                 publicBaseUrl={publicBaseUrl}
                 onAction={actions.handleAction}
+                selected={selected}
+                onSelectedChange={(updater) => setSelected(updater)}
+                sortMode={sortMode}
+                filter={treeFilter}
               />
             </div>
           </>
@@ -268,6 +426,7 @@ export function Explorer({
                   {virtualizer.getVirtualItems().map((item) => {
                     const row = rows[item.index]!;
                     const url = buildObjectUrl(publicBaseUrl, row.key);
+                    const check = listCheckState(row, selected);
                     return (
                       <div
                         key={item.key}
@@ -279,17 +438,33 @@ export function Explorer({
                           height: `${item.size}px`,
                           transform: `translateY(${item.start}px)`,
                         }}
-                        className="group flex items-center gap-2 border-b border-border/30 px-3 font-mono text-xs hover:bg-surface-hover"
+                        className={cn(
+                          "group flex items-center gap-2 border-b border-border/30 px-3 font-mono text-xs hover:bg-surface-hover",
+                          check !== "unchecked" && "bg-accent/[0.07]",
+                        )}
                       >
+                        <TriCheckbox
+                          state={check}
+                          aria-label={`Select ${row.key}`}
+                          onToggle={(shiftKey) =>
+                            handleListCheck(row.key, shiftKey)
+                          }
+                        />
                         {row.isFolder ? (
                           <button
                             type="button"
-                            onClick={() => handleSelectPath(row.key)}
+                            onClick={(e) => {
+                              if (e.shiftKey) {
+                                handleListCheck(row.key, true);
+                                return;
+                              }
+                              handleSelectPath(row.key);
+                            }}
                             className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left text-accent hover:underline"
                           >
                             <Folder className="h-3.5 w-3.5 shrink-0 opacity-70" />
                             <span className="truncate">{row.key}</span>
-                            {row.childCount != null && row.childCount > 0 && (
+                            {row.childCount > 0 && (
                               <span className="ml-auto shrink-0 text-[10px] tabular-nums text-muted">
                                 {row.childCount}
                               </span>
@@ -301,6 +476,12 @@ export function Explorer({
                             target="_blank"
                             rel="noopener noreferrer"
                             title={url}
+                            onClick={(e) => {
+                              if (e.shiftKey) {
+                                e.preventDefault();
+                                handleListCheck(row.key, true);
+                              }
+                            }}
                             className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-accent hover:underline"
                           >
                             <File className="h-3.5 w-3.5 shrink-0 opacity-70" />
@@ -367,10 +548,39 @@ export function Explorer({
         }
       />
 
+      {selected.size > 0 && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-4 z-20 flex justify-center px-4">
+          <div className="pointer-events-auto flex items-center gap-3 rounded-xl border border-border bg-surface/95 px-4 py-2.5 shadow-lg backdrop-blur-sm">
+            <span className="text-sm tabular-nums text-text">
+              <strong>{selected.size}</strong>
+              <span className="text-muted"> selected</span>
+            </span>
+            <button
+              type="button"
+              onClick={deselectAll}
+              className="rounded-lg px-2.5 py-1.5 text-xs text-muted hover:bg-surface-hover hover:text-text"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void actions.handleBulkDelete(selected, deselectAll)
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg bg-danger px-3 py-1.5 text-xs font-medium text-white hover:bg-danger/90"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete
+            </button>
+          </div>
+        </div>
+      )}
+
       <ActionConfirmModal
         open={actions.confirmOpen}
         action={actions.confirmAction}
         scope={actions.scope}
+        bulkPaths={actions.confirmPaths}
         scopeError={actions.scopeError}
         loading={actions.scopeLoading}
         newPath={actions.newPath}

@@ -43,7 +43,7 @@ export async function runBucketSync(
   `);
 
   let continuationToken: string | undefined;
-  let total = 0;
+  let listed = 0;
   let batch: Array<{
     key: string;
     prefix: string;
@@ -55,6 +55,7 @@ export async function runBucketSync(
 
   const flushBatch = () => {
     if (batch.length === 0) return;
+    const n = batch.length;
     db.transaction(() => {
       for (const row of batch) {
         insert.run(
@@ -69,7 +70,9 @@ export async function runBucketSync(
       }
     })();
     batch = [];
-    emit({ type: "progress", listed: total });
+    // Count what we actually flushed — not batchCapacity (final page is often < 500)
+    listed += n;
+    emit({ type: "progress", listed });
   };
 
   try {
@@ -94,7 +97,6 @@ export async function runBucketSync(
           size: obj.Size ?? null,
           lastModified: obj.LastModified?.toISOString() ?? null,
         });
-        total++;
 
         if (batch.length >= BATCH_SIZE) {
           flushBatch();
@@ -111,7 +113,7 @@ export async function runBucketSync(
 
     const now = new Date().toISOString();
     setMeta("last_sync_at", now);
-    setMeta("object_count", String(total));
+    setMeta("object_count", String(listed));
     setMeta("bucket", config.bucket);
     setMeta("endpoint", config.endpoint);
     if (config.publicBaseUrl) {
@@ -121,8 +123,8 @@ export async function runBucketSync(
     emit({ type: "phase", phase: "fts" });
     rebuildFts(db);
 
-    emit({ type: "done", listed: total });
-    return total;
+    emit({ type: "done", listed });
+    return listed;
   } catch (err) {
     jsonlStream.end();
     const message = err instanceof Error ? err.message : "Sync failed";

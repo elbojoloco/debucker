@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Loader2, CheckCircle2, AlertTriangle, X } from "lucide-react";
 import type { SyncEvent } from "../lib/api";
@@ -20,12 +20,16 @@ export function SyncProgressModal({
   error,
   onClose,
 }: SyncProgressModalProps) {
+  // Keep last listed across phase events (fts) so the count doesn't drop to 0
   const listed =
-    event?.type === "progress"
-      ? event.listed
-      : event?.type === "done"
-        ? event.listed
-        : 0;
+    event?.type === "progress" || event?.type === "done" ? event.listed : null;
+  const [retainedListed, setRetainedListed] = useState(0);
+  useEffect(() => {
+    if (listed != null) setRetainedListed(listed);
+    if (!open) setRetainedListed(0);
+  }, [listed, open]);
+  const displayListed = listed ?? retainedListed;
+
   const phase =
     event?.type === "phase"
       ? event.phase
@@ -35,7 +39,7 @@ export function SyncProgressModal({
   const failed = !!error || event?.type === "error";
   const finished = !syncing;
   const success =
-    finished && !failed && (event?.type === "done" || listed > 0);
+    finished && !failed && (event?.type === "done" || displayListed > 0);
 
   const label = syncing
     ? phase === "fts"
@@ -92,9 +96,9 @@ export function SyncProgressModal({
               <div className="min-w-0 flex-1">
                 <h2 className="text-lg font-semibold">Bucket sync</h2>
                 <p className="mt-1 text-sm text-muted">{label}</p>
-                {listed > 0 && (
+                {displayListed > 0 && (
                   <p className="mt-2 font-mono text-sm tabular-nums text-text">
-                    {formatNumber(listed)} objects listed
+                    {formatNumber(displayListed)} objects listed
                   </p>
                 )}
                 {error && (

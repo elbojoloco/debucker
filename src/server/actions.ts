@@ -1,8 +1,14 @@
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { getDb } from "../db/client";
+import { requireConfig } from "../db/config";
 import { getPathScope } from "../db/queries";
-import { deletePath, renamePath, type ProgressEvent } from "../r2/actions";
+import {
+  deletePath,
+  emptyBucket,
+  renamePath,
+  type ProgressEvent,
+} from "../r2/actions";
 
 export const actionsApp = new Hono();
 
@@ -51,5 +57,30 @@ actionsApp.post("/api/actions/rename", async (c) => {
 
   return streamAction(c, async (emit) => {
     await renamePath(body.path, body.newPath, emit);
+  });
+});
+
+actionsApp.post("/api/actions/empty-bucket", async (c) => {
+  let config;
+  try {
+    config = requireConfig();
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : "Not configured" },
+      400,
+    );
+  }
+
+  const body = await c.req.json<{ confirmBucket?: string }>();
+  const confirm = body.confirmBucket?.trim() ?? "";
+  if (!confirm || confirm !== config.bucket) {
+    return c.json(
+      { error: "Type the exact bucket name to confirm empty" },
+      400,
+    );
+  }
+
+  return streamAction(c, async (emit) => {
+    await emptyBucket(emit);
   });
 });

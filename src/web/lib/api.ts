@@ -41,6 +41,8 @@ export interface TreeNode {
   path: string;
   isFolder: boolean;
   childCount: number;
+  size: number;
+  lastModified: string | null;
 }
 
 export interface Settings {
