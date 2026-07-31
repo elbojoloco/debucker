@@ -1,48 +1,30 @@
 # debucker
 
-Local S3-compatible bucket inspector. Syncs object keys into SQLite and lets you browse, search, rename, and delete objects in a web UI.
+Browse, search, rename, and delete objects in an S3-compatible bucket (R2, S3, MinIO, …) from a local web UI. Object keys sync into SQLite; file bodies stay in the bucket.
 
-Requires [Bun](https://bun.sh) (uses `bun:sqlite` and `Bun.serve`). You can drive scripts with npm.
-
-## Setup
+Needs [Bun](https://bun.sh).
 
 ```bash
 npm install
 npm run dev
 ```
 
-- UI: http://127.0.0.1:5173
-- API: http://127.0.0.1:3847
-
-Open **Settings**, add a bucket connection (access key, secret, endpoint, bucket name; optional CDN base URL). Credentials and the object index live under `data/buckets/{id}/` on your machine. Switch connections from the sidebar.
-
-## Workflow
-
-1. Settings — save connection; use **Test connection** before syncing.
-2. Dashboard — **Sync bucket** lists keys into the local index (no file downloads).
-3. Explorer — folder tree, FTS path search, per-object actions.
+**Use:** Settings → add credentials (key, secret, endpoint, bucket; optional public CDN URL) → Test connection → Dashboard → Sync bucket → Explorer. Multiple connections live in the sidebar; each keeps its own index under `data/buckets/{id}/`.
 
 ```bash
-# Built UI + API on one port → http://127.0.0.1:3847
 npm run build && npm run start
 
-# Rebuild FTS after manual DB edits
+# after hand-editing the DB
 npm run rebuild-search
 ```
 
-## Data layout
-
-`data/` is gitignored:
+## Data
 
 ```
 data/
-  buckets.json              # registry + active connection id
+  buckets.json              # registry + active id
   buckets/{id}/bucket.db    # credentials + object index
-  buckets/{id}/paths.jsonl  # key dump from last sync
+  buckets/{id}/paths.jsonl  # last sync key dump
 ```
 
-A legacy `data/bucket.db` is migrated into the first connection on startup.
 
-```bash
-npm run check:multi-bucket
-```
