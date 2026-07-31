@@ -1,0 +1,151 @@
+import {
+  CopyObjectCommand,
+  DeleteObjectCommand,
+  DeleteObjectsCommand,
+} from "@aws-sdk/client-s3";
+import { getKeysUnderPath, removeKeysFromDb, renameKeysInDb } from "../db/queries";
+import { getDb } from "../db/client";
+import { getR2 } from "./client";
+
+export type ProgressEvent =
+  | { type: "start"; total: number; path: string; action: string }
+  | { type: "progress"; current: number; total: number; key: string }
+  | { type: "done"; current: number; total: number; failed: number }
+  | { type: "error"; message: string };
+
+const BATCH = 1000;
+
+function validatePath(path: string): void {
+  if (!path.trim()) throw new Error("Path is required");
+  if (path.includes("..")) throw new Error("Invalid path");
+  if (path.startsWith("/")) throw new Error("Path must not start with /");
+}
+
+export async function deletePath(
+  path: string,
+  onProgress: (e: ProgressEvent) => void,
+): Promise<{ deleted: number; failed: number }> {
+  validatePath(path);
+  const db = getDb();
+  const keys = getKeysUnderPath(db, path);
+  if (keys.length === 0) throw new Error("No objects found for this path");
+
+  const { client, bucket } = await getR2();
+  let failed = 0;
+  let current = 0;
+
+  onProgress({ type: "start", total: keys.length, path, action: "delete" });
+
+  for (let i = 0; i < keys.length; i += BATCH) {
+    const batch = keys.slice(i, i + BATCH);
+    try {
+      const result = await client.send(
+        new DeleteObjectsCommand({
+          Bucket: bucket,
+          Delete: {
+            Objects: batch.map((Key) => ({ Key })),
+            Quiet: true,
+          },
+        }),
+      );
+      const errors = result.Errors?.length ?? 0;
+      failed += errors;
+      const succeeded = batch.length - errors;
+      current += succeeded;
+
+      const okKeys =
+        errors > 0
+          ? batch.filter(
+              (k) => !result.Errors?.some((e) => e.Key === k),
+            )
+          : batch;
+      removeKeysFromDb(db, okKeys);
+
+      for (const key of batch) {
+        onProgress({
+          type: "progress",
+          current,
+          total: keys.length,
+          key,
+        });
+      }
+    } catch (err) {
+      failed += batch.length;
+      throw err;
+    }
+  }
+
+  onProgress({ type: "done", current, total: keys.length, failed });
+  return { deleted: current, failed };
+}
+
+export async function renamePath(
+  path: string,
+  newPath: string,
+  onProgress: (e: ProgressEvent) => void,
+): Promise<{ renamed: number; failed: number }> {
+  validatePath(path);
+  validatePath(newPath);
+  if (path === newPath) throw new Error("New path is the same as the current path");
+
+  const db = getDb();
+  const keys = getKeysUnderPath(db, path);
+  if (keys.length === 0) throw new Error("No objects found for this path");
+
+  const collision = getKeysUnderPath(db, newPath).length;
+  if (collision > 0) throw new Error("Target path already has objects");
+
+  const { client, bucket } = await getR2();
+  let failed = 0;
+  let current = 0;
+
+  onProgress({ type: "start", total: keys.length, path, action: "rename" });
+
+  for (const oldKey of keys) {
+    const newKey =
+      oldKey === path ? newPath : newPath + oldKey.slice(path.length);
+
+    try {
+      await client.send(
+        new CopyObjectCommand({
+          Bucket: bucket,
+          CopySource: copySource(bucket, oldKey),
+          Key: newKey,
+        }),
+      );
+      await client.send(
+        new DeleteObjectCommand({
+          Bucket: bucket,
+          Key: oldKey,
+        }),
+      );
+      current++;
+      onProgress({
+        type: "progress",
+        current,
+        total: keys.length,
+        key: newKey,
+      });
+    } catch {
+      failed++;
+      onProgress({
+        type: "progress",
+        current,
+        total: keys.length,
+        key: oldKey,
+      });
+    }
+  }
+
+  if (current > 0) {
+    renameKeysInDb(db, path, newPath);
+  }
+
+  onProgress({ type: "done", current, total: keys.length, failed });
+  return { renamed: current, failed };
+}
+
+/** CopySource encoding: bucket/key with URL-encoded key */
+function copySource(bucket: string, key: string): string {
+  return `${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`;
+}
