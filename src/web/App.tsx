@@ -6,21 +6,24 @@ import {
   Settings as SettingsIcon,
   RefreshCw,
   Skull,
+  UploadCloud,
 } from "lucide-react";
 import { Dashboard } from "./pages/Dashboard";
 import { Explorer } from "./pages/Explorer";
 import { Settings } from "./pages/Settings";
 import { DangerZone } from "./pages/DangerZone";
+import { Uploads } from "./pages/Uploads";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { useTheme } from "./hooks/useTheme";
 import { useBuckets } from "./hooks/useBuckets";
 import { cn } from "./lib/utils";
 
-type Page = "dashboard" | "explorer" | "settings" | "danger";
+type Page = "dashboard" | "explorer" | "uploads" | "settings" | "danger";
 
 const NAV: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "explorer", label: "Explorer", icon: FolderTree },
+  { id: "uploads", label: "Uploads", icon: UploadCloud },
   { id: "settings", label: "Settings", icon: SettingsIcon },
   { id: "danger", label: "Danger zone", icon: Skull },
 ];
@@ -119,6 +122,7 @@ export default function App() {
             onGoDashboard={() => setPage("dashboard")}
           />
         )}
+        {page === "uploads" && <Uploads key={buckets.activeId ?? "none"} />}
         {page === "settings" && <Settings />}
         {page === "danger" && (
           <DangerZone

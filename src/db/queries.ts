@@ -13,6 +13,7 @@ export interface Stats {
   configured: boolean;
   syncStatus: string | null;
   syncListed: number | null;
+  incompleteUploadCount: number | null;
 }
 
 export function getStats(db: Database): Stats {
@@ -36,6 +37,8 @@ export function getStats(db: Database): Stats {
   const cfg = getConfigPublic(db);
   const listedRaw = meta("sync_listed");
   const syncListed = listedRaw ? parseInt(listedRaw, 10) : null;
+  const uploadsRaw = meta("incomplete_upload_count");
+  const incompleteUploadCount = uploadsRaw ? parseInt(uploadsRaw, 10) : null;
 
   return {
     objectCount,
@@ -47,6 +50,9 @@ export function getStats(db: Database): Stats {
     configured: cfg.configured,
     syncStatus: meta("sync_status"),
     syncListed: Number.isFinite(syncListed) ? syncListed : null,
+    incompleteUploadCount: Number.isFinite(incompleteUploadCount)
+      ? incompleteUploadCount
+      : null,
   };
 }
 
@@ -301,6 +307,28 @@ export function getPathScope(db: Database, path: string): PathScope {
     objectCount: keys.length,
     sampleKeys: keys.slice(0, 8),
   };
+}
+
+/** Insert a single newly-uploaded object without a full re-sync. */
+export function addKeyToDb(
+  db: Database,
+  key: string,
+  size: number,
+  lastModified: string,
+): void {
+  const parsed = parseKey(key);
+  db.prepare(
+    `INSERT INTO objects (key, prefix, filename, depth, size, last_modified)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET size = excluded.size, last_modified = excluded.last_modified`,
+  ).run(parsed.key, parsed.prefix, parsed.filename, parsed.depth, size, lastModified);
+  try {
+    db.prepare(
+      `INSERT INTO objects_fts(key) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM objects_fts WHERE key = ?)`,
+    ).run(key, key);
+  } catch {
+    /* fts table may not exist yet */
+  }
 }
 
 export function removeKeysFromDb(db: Database, keys: string[]): void {

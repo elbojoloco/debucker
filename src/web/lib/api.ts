@@ -28,6 +28,7 @@ export interface Stats {
   synced: boolean;
   syncStatus: string | null;
   syncListed: number | null;
+  incompleteUploadCount: number | null;
 }
 
 export interface PatternRow {
@@ -75,6 +76,14 @@ export interface SyncStatus {
   error: string | null;
   startedAt: string | null;
   configured: boolean;
+}
+
+export interface IncompleteUpload {
+  key: string;
+  uploadId: string;
+  initiated: string | null;
+  parts: number;
+  bytesUploaded: number;
 }
 
 export type SyncEvent =
@@ -167,7 +176,199 @@ export const api = {
   },
   tree: (path = "") =>
     fetchApi<TreeNode[]>(`/api/tree?path=${encodeURIComponent(path)}`),
+  uploads: () => fetchApi<{ uploads: IncompleteUpload[] }>("/api/uploads"),
+  abortUploads: (uploads: { key: string; uploadId: string }[]) =>
+    fetchApi<{ aborted: number; failed: { key: string; error: string }[] }>(
+      "/api/uploads/abort",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ uploads }),
+      },
+    ),
+  multipartCreate: (path: string, contentType: string) =>
+    fetchApi<{ key: string; uploadId: string }>("/api/uploads/multipart/create", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path, contentType }),
+    }),
+  multipartComplete: (
+    key: string,
+    uploadId: string,
+    parts: { partNumber: number; etag: string }[],
+    size: number,
+  ) =>
+    fetchApi<{ key: string; size: number; lastModified: string }>(
+      "/api/uploads/multipart/complete",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key, uploadId, parts, size }),
+      },
+    ),
+  multipartAbort: (key: string, uploadId: string) =>
+    fetchApi<{ aborted: number; failed: { key: string; error: string }[] }>(
+      "/api/uploads/multipart/abort",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key, uploadId }),
+      },
+    ),
 };
+
+/** XHR (not fetch) so upload progress can be reported. */
+export function uploadFile(
+  path: string,
+  file: File,
+  onProgress: (pct: number) => void,
+): Promise<{ key: string; size: number; lastModified: string }> {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.set("path", path);
+    form.set("file", file);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_BASE}/api/uploads/file`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+    };
+    xhr.onload = () => {
+      let json: unknown;
+      try {
+        json = JSON.parse(xhr.responseText);
+      } catch {
+        json = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && json) {
+        resolve(json as { key: string; size: number; lastModified: string });
+      } else {
+        const message =
+          (json as { error?: string } | null)?.error ||
+          `Upload failed (${xhr.status})`;
+        reject(new Error(message));
+      }
+    };
+    xhr.onerror = () => reject(new Error("Upload failed (network error)"));
+    xhr.send(form);
+  });
+}
+
+const PART_SIZE = 16 * 1024 * 1024; // S3/R2 minimum is 5MB; last part may be smaller
+const PART_CONCURRENCY = 3;
+
+function uploadPartXhr(
+  key: string,
+  uploadId: string,
+  partNumber: number,
+  blob: Blob,
+  onLoaded: (bytes: number) => void,
+): { promise: Promise<{ partNumber: number; etag: string }>; xhr: XMLHttpRequest } {
+  const xhr = new XMLHttpRequest();
+  const params = new URLSearchParams({ key, uploadId, partNumber: String(partNumber) });
+  const promise = new Promise<{ partNumber: number; etag: string }>((resolve, reject) => {
+    xhr.open("PUT", `${API_BASE}/api/uploads/multipart/part?${params}`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onLoaded(e.loaded);
+    };
+    xhr.onload = () => {
+      let json: unknown;
+      try {
+        json = JSON.parse(xhr.responseText);
+      } catch {
+        json = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && json) {
+        onLoaded(blob.size);
+        resolve(json as { partNumber: number; etag: string });
+      } else {
+        const message =
+          (json as { error?: string } | null)?.error || `Part ${partNumber} failed (${xhr.status})`;
+        reject(new Error(message));
+      }
+    };
+    xhr.onerror = () => reject(new Error(`Part ${partNumber} failed (network error)`));
+    xhr.onabort = () => reject(new Error("cancelled"));
+    xhr.send(blob);
+  });
+  return { promise, xhr };
+}
+
+export interface MultipartUploadHandle {
+  promise: Promise<{ key: string; size: number; lastModified: string }>;
+  cancel: () => void;
+}
+
+/** Large-file path: slices client-side, streams each part through our backend. */
+export function uploadFileMultipart(
+  path: string,
+  file: File,
+  onProgress: (pct: number) => void,
+): MultipartUploadHandle {
+  const inFlight = new Set<XMLHttpRequest>();
+  let cancelled = false;
+  let uploadCtx: { key: string; uploadId: string } | null = null;
+
+  const cancel = () => {
+    cancelled = true;
+    for (const xhr of inFlight) xhr.abort();
+    if (uploadCtx) void api.multipartAbort(uploadCtx.key, uploadCtx.uploadId).catch(() => {});
+  };
+
+  const promise = (async () => {
+    const { key, uploadId } = await api.multipartCreate(path, file.type);
+    uploadCtx = { key, uploadId };
+    if (cancelled) throw new Error("cancelled");
+
+    const totalParts = Math.ceil(file.size / PART_SIZE);
+    const loadedByPart = new Array<number>(totalParts).fill(0);
+    const reportProgress = () => {
+      const loaded = loadedByPart.reduce((a, b) => a + b, 0);
+      onProgress(Math.round((loaded / file.size) * 100));
+    };
+
+    const results: { partNumber: number; etag: string }[] = [];
+    let nextPart = 0;
+
+    const worker = async () => {
+      while (true) {
+        const partIndex = nextPart++;
+        if (partIndex >= totalParts) return;
+        if (cancelled) throw new Error("cancelled");
+
+        const partNumber = partIndex + 1;
+        const start = partIndex * PART_SIZE;
+        const blob = file.slice(start, Math.min(start + PART_SIZE, file.size));
+
+        const { promise: partPromise, xhr } = uploadPartXhr(
+          key,
+          uploadId,
+          partNumber,
+          blob,
+          (bytes) => {
+            loadedByPart[partIndex] = bytes;
+            reportProgress();
+          },
+        );
+        inFlight.add(xhr);
+        try {
+          results.push(await partPromise);
+        } finally {
+          inFlight.delete(xhr);
+        }
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: Math.min(PART_CONCURRENCY, totalParts) }, () => worker()),
+    );
+
+    if (cancelled) throw new Error("cancelled");
+    return api.multipartComplete(key, uploadId, results, file.size);
+  })();
+
+  return { promise, cancel };
+}
 
 function parseSseBuffer(
   buffer: string,

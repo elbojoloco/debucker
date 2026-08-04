@@ -1,7 +1,9 @@
 import {
+  AbortMultipartUploadCommand,
   CopyObjectCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
+  ListMultipartUploadsCommand,
   ListObjectsV2Command,
 } from "@aws-sdk/client-s3";
 import { getKeysUnderPath, removeKeysFromDb, renameKeysInDb } from "../db/queries";
@@ -11,6 +13,7 @@ import { getR2 } from "./client";
 export type ProgressEvent =
   | { type: "start"; total: number; path: string; action: string }
   | { type: "progress"; current: number; total: number; key: string }
+  | { type: "aborting-uploads"; current: number; total: number }
   | { type: "done"; current: number; total: number; failed: number }
   | { type: "error"; message: string };
 
@@ -155,6 +158,42 @@ function clearLocalIndex(db: ReturnType<typeof getDb>): void {
   db.exec("DELETE FROM objects");
   db.exec("DELETE FROM objects_fts");
   setMeta("object_count", "0");
+  setMeta("incomplete_upload_count", "0");
+}
+
+/** Abort every incomplete multipart upload in the bucket (invisible to ListObjectsV2). */
+async function abortIncompleteUploads(
+  client: Awaited<ReturnType<typeof getR2>>["client"],
+  bucket: string,
+  onProgress: (e: ProgressEvent) => void,
+): Promise<number> {
+  const uploads: { Key: string; UploadId: string }[] = [];
+  let keyMarker: string | undefined;
+  let uploadIdMarker: string | undefined;
+  do {
+    const res = await client.send(
+      new ListMultipartUploadsCommand({
+        Bucket: bucket,
+        KeyMarker: keyMarker,
+        UploadIdMarker: uploadIdMarker,
+      }),
+    );
+    for (const u of res.Uploads ?? []) {
+      if (u.Key && u.UploadId) uploads.push({ Key: u.Key, UploadId: u.UploadId });
+    }
+    keyMarker = res.IsTruncated ? res.NextKeyMarker : undefined;
+    uploadIdMarker = res.IsTruncated ? res.NextUploadIdMarker : undefined;
+  } while (keyMarker);
+
+  for (let i = 0; i < uploads.length; i++) {
+    const { Key, UploadId } = uploads[i]!;
+    await client.send(
+      new AbortMultipartUploadCommand({ Bucket: bucket, Key, UploadId }),
+    );
+    onProgress({ type: "aborting-uploads", current: i + 1, total: uploads.length });
+  }
+
+  return uploads.length;
 }
 
 /** Wipe every object in the bucket (list from S3, not the local index). */
@@ -163,6 +202,8 @@ export async function emptyBucket(
 ): Promise<{ deleted: number; failed: number }> {
   const { client, bucket } = await getR2();
   const db = getDb();
+
+  await abortIncompleteUploads(client, bucket, onProgress);
 
   // First pass: count keys so progress has a real total
   const keys: string[] = [];

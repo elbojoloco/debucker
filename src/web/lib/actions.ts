@@ -10,6 +10,7 @@ export interface PathScope {
 export type ProgressEvent =
   | { type: "start"; total: number; path: string; action: string }
   | { type: "progress"; current: number; total: number; key: string }
+  | { type: "aborting-uploads"; current: number; total: number }
   | { type: "done"; current: number; total: number; failed: number }
   | { type: "error"; message: string };
 

@@ -1,4 +1,8 @@
-import { ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
+import {
+  ListMultipartUploadsCommand,
+  ListObjectsV2Command,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { createWriteStream } from "fs";
 import type { Database } from "bun:sqlite";
 import { getPathsJsonl, setMeta } from "../db/client";
@@ -7,6 +11,28 @@ import { rebuildFts } from "../db/fts";
 import { parseKey } from "../db/parse-key";
 
 const BATCH_SIZE = 500;
+
+async function countIncompleteUploads(
+  client: S3Client,
+  bucket: string,
+): Promise<number> {
+  let count = 0;
+  let keyMarker: string | undefined;
+  let uploadIdMarker: string | undefined;
+  do {
+    const res = await client.send(
+      new ListMultipartUploadsCommand({
+        Bucket: bucket,
+        KeyMarker: keyMarker,
+        UploadIdMarker: uploadIdMarker,
+      }),
+    );
+    count += res.Uploads?.length ?? 0;
+    keyMarker = res.IsTruncated ? res.NextKeyMarker : undefined;
+    uploadIdMarker = res.IsTruncated ? res.NextUploadIdMarker : undefined;
+  } while (keyMarker);
+  return count;
+}
 
 export type SyncProgressEvent =
   | { type: "start"; bucket: string }
@@ -110,6 +136,12 @@ export async function runBucketSync(
 
     flushBatch();
     jsonlStream.end();
+
+    const incompleteUploadCount = await countIncompleteUploads(
+      client,
+      config.bucket,
+    );
+    setMeta("incomplete_upload_count", String(incompleteUploadCount));
 
     const now = new Date().toISOString();
     setMeta("last_sync_at", now);

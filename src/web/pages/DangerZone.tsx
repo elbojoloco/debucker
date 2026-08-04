@@ -30,6 +30,7 @@ export function DangerZone({
   });
 
   const bucketName = stats?.bucket ?? "";
+  const incompleteUploads = stats?.incompleteUploadCount ?? 0;
   const matched = !!bucketName && confirm.trim() === bucketName;
 
   if (!stats?.configured) {
@@ -89,6 +90,16 @@ export function DangerZone({
               Permanently delete every object in this bucket, then clear the
               local index. This cannot be undone.
             </p>
+
+            {incompleteUploads > 0 && (
+              <p className="mt-2 text-sm text-warning">
+                {incompleteUploads} incomplete multipart upload
+                {incompleteUploads === 1 ? "" : "s"} will also be aborted.
+                These don&apos;t show up as objects but count toward your
+                provider&apos;s storage. Prefer aborting them one at a time?
+                Use the Uploads page instead.
+              </p>
+            )}
 
             <label className="mt-4 block text-xs font-medium text-muted">
               Type <span className="font-mono text-text">{bucketName}</span> to

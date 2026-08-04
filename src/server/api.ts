@@ -4,6 +4,7 @@ import { actionsApp } from "./actions";
 import { bucketsApp } from "./buckets";
 import { settingsApp } from "./settings";
 import { syncApp } from "./sync";
+import { uploadsApp } from "./uploads";
 import { getConfigPublic } from "../db/config";
 import { getDb } from "../db/client";
 import { getObjects, getPatterns, getStats, getTreeChildren } from "../db/queries";
@@ -25,6 +26,7 @@ app.route("/", actionsApp);
 app.route("/", bucketsApp);
 app.route("/", settingsApp);
 app.route("/", syncApp);
+app.route("/", uploadsApp);
 
 app.get("/api/config", (c) => {
   const cfg = getConfigPublic(getDb());

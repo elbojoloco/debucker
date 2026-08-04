@@ -99,6 +99,11 @@ export function ActionProgressModal({
                     {event.key}
                   </p>
                 )}
+                {event?.type === "aborting-uploads" && (
+                  <p className="mt-2 font-mono text-[10px] text-muted">
+                    Aborting incomplete uploads: {event.current}/{event.total}
+                  </p>
+                )}
                 {done && failed > 0 && (
                   <p className="mt-2 text-xs text-warning">
                     {failed} object(s) failed — run sync to refresh index.

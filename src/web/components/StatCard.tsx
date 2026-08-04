@@ -34,7 +34,7 @@ export function StatCard({
       onClick={onClick}
       disabled={!onClick}
       className={cn(
-        "flex flex-col gap-1 rounded-xl border bg-surface p-4 text-left transition-colors",
+        "flex min-w-0 flex-col gap-1 rounded-xl border bg-surface p-4 text-left transition-colors",
         variants[variant],
         onClick && "cursor-pointer",
         !onClick && "cursor-default",
@@ -44,7 +44,10 @@ export function StatCard({
       <span className="text-xs font-medium uppercase tracking-wider text-muted">
         {label}
       </span>
-      <span className="text-2xl font-semibold tabular-nums">
+      <span
+        className="truncate text-2xl font-semibold tabular-nums"
+        title={typeof value === "string" ? value : undefined}
+      >
         {typeof value === "number" ? formatNumber(value) : value}
       </span>
       {sub && <span className="text-xs text-muted">{sub}</span>}

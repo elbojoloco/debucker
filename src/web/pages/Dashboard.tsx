@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
+import { AlertTriangle, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
 import { StatCard } from "../components/StatCard";
 import { EmptyState } from "../components/EmptyState";
@@ -116,6 +116,27 @@ export function Dashboard({ onNavigate }: DashboardProps) {
             </button>
           </div>
         </div>
+
+        {!!stats.incompleteUploadCount && (
+          <button
+            type="button"
+            onClick={() => onNavigate("uploads")}
+            className="flex w-full items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 p-4 text-left hover:bg-warning/15"
+          >
+            <AlertTriangle className="h-5 w-5 shrink-0 text-warning" />
+            <span className="min-w-0 flex-1 text-sm">
+              <span className="font-medium text-warning">
+                {stats.incompleteUploadCount} incomplete multipart upload
+                {stats.incompleteUploadCount === 1 ? "" : "s"}
+              </span>
+              <span className="text-muted">
+                {" "}
+                sitting in this bucket — invisible to object listing, still
+                billed by your provider. Go to Uploads to manage them.
+              </span>
+            </span>
+          </button>
+        )}
 
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <StatCard label="Total objects" value={stats.objectCount} />
